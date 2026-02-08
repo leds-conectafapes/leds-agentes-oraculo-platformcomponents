@@ -70,6 +70,54 @@ services:
     networks:
       - oraculo-net
 
+  # --- Identity Provider (Mock) ---
+  oidc-server-mock:
+    image: soluto/oidc-server-mock:latest
+    container_name: oraculo-idp
+    ports:
+      - "8082:80"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      SERVER_OPTIONS_INLINE: |
+        {
+          "AccessTokenJwtType": "JWT",
+          "Discovery": {
+            "ShowEndpoints": true
+          },
+          "Authentication": {
+            "CookieOptions": {
+              "SameSite": "Lax"
+            }
+          }
+        }
+      CLIENTS_CONFIGURATION_INLINE: |
+        [
+          {
+            "ClientId": "oraculo-frontend",
+            "ClientSecrets": [ "secret" ],
+            "RedirectUris": [ "http://localhost:7000/auth/callback" ],
+            "PostLogoutRedirectUris": [ "http://localhost:7000/" ],
+            "AllowedScopes": [ "openid", "profile", "email" ],
+            "GrantTypes": [ "authorization_code", "client_credentials", "refresh_token" ],
+            "AlwaysIncludeUserClaimsInIdToken": true
+          }
+        ]
+      USERS_CONFIGURATION_INLINE: |
+        [
+          {
+            "SubjectId": "user-1",
+            "Username": "usuario.cidadao",
+            "Password": "password",
+            "Claims": [
+              { "Type": "email", "Value": "cidadao@exemplo.com" },
+              { "Type": "name", "Value": "João Cidadão" },
+              { "Type": "role", "Value": "citizen" }
+            ]
+          }
+        ]
+    networks:
+      - oraculo-net
+
   # --- Observability ---
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.96.0
