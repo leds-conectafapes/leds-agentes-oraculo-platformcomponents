@@ -1,9 +1,19 @@
 from .schemas import (
-    InvokeEvent, 
-    AgentResponseEvent, 
-    AgentResponseData,
-    InvokeCommandData,
-    AgentErrorEvent,
-    AuditEvent
+    CloudEvent,
+    EventType,
+    InvokeData,
+    ResponseData,
+    ErrorData,
+    AuditData
 )
-from .client import EventClient
+from .client import OraculoClient
+
+__all__ = [
+    "CloudEvent",
+    "EventType",
+    "InvokeData",
+    "ResponseData",
+    "ErrorData",
+    "AuditData",
+    "OraculoClient"
+]
