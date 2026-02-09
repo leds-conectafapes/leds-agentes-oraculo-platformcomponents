@@ -18,10 +18,40 @@ As bibliotecas são testadas isoladamente para garantir estabilidade antes de se
 *   **Escopo:** Testes unitários de schemas, validadores Pydantic e lógica de cliente Redis (mockada).
 
 ### Testes E2E
-Para componentes que fazem parte de fluxos funcionais completos, testes E2E podem ser implementados:
-*   **Localização:** `tests/e2e/` (quando aplicável)
-*   **Execução:** `make test-e2e` roda testes de integração completos
-*   **Objetivo:** Validar que os componentes funcionam corretamente quando integrados ao sistema completo
 
-> **Nota:** Bibliotecas compartilhadas focam em testes unitários, mas podem incluir testes E2E para validar casos de uso críticos.
+**Status:** ✅ Implementado
 
+Testes End-to-End validam contratos de integração usando Redis real (Docker Compose local).
+
+#### Infraestrutura
+
+**Fixtures compartilhadas** (`tests/e2e/conftest.py`):
+- `redis_client`: Conexão com Redis local (localhost:6379)
+- `unique_stream_key`: Gerador de stream keys únicos para isolamento
+- `cleanup_streams`: Limpeza automática de streams após testes
+- `cleanup_consumer_groups`: Limpeza de consumer groups
+
+#### Testes Implementados
+
+**E2E-001: Event Publish and Consume** (`test_event_publish_consume.py`):
+- ✅ `test_event_publish_and_consume`: Valida pub/sub de CloudEvents via Redis Streams
+- ✅ `test_multiple_events_publish_order`: Valida ordenação de eventos
+
+**Validações:**
+- CloudEvents 1.0 schema (specversion, type, source, id, time, datacontenttype, data)
+- InvokeData payload (action, params, context)
+- Integridade e ordenação de mensagens
+
+#### Execução
+
+```bash
+# Iniciar Redis
+cd local && docker compose up -d redis
+
+# Executar testes E2E
+make test-e2e
+```
+
+**Resultado Esperado:** Todos os testes E2E passando.
+
+> **Nota:** Testes E2E requerem Redis rodando localmente. Use fixtures de cleanup para evitar state compartilhado entre testes.
