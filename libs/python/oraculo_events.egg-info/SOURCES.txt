@@ -1,0 +1,12 @@
+README.md
+setup.py
+oraculo_events/__init__.py
+oraculo_events/client.py
+oraculo_events/schemas.py
+oraculo_events.egg-info/PKG-INFO
+oraculo_events.egg-info/SOURCES.txt
+oraculo_events.egg-info/dependency_links.txt
+oraculo_events.egg-info/requires.txt
+oraculo_events.egg-info/top_level.txt
+tests/test_client.py
+tests/test_schemas.py

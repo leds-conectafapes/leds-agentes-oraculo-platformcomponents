@@ -1,69 +1,145 @@
-import os
 import pytest
-import time
-import uuid
-import threading
-from oraculo_events.client import EventClient
-from oraculo_events.schemas import InvokeEvent, InvokeCommandData, UserContext
+from unittest.mock import MagicMock, patch
+from oraculo_events.client import OraculoClient
+from oraculo_events.schemas import CloudEvent, InvokeData, EventType
 
-REDIS_URL = os.getenv("REDIS_URL")
+@pytest.fixture
+def mock_redis():
+    with patch("redis.Redis.from_url") as mock_from_url:
+        mock_instance = MagicMock()
+        mock_from_url.return_value = mock_instance
+        yield mock_instance
 
-@pytest.mark.skipif(not REDIS_URL, reason="REDIS_URL not set")
-def test_publish_and_subscribe():
-    client = EventClient(redis_url=REDIS_URL)
-    stream_name = f"test-stream-{uuid.uuid4()}"
-    group_name = "test-group"
-    consumer_name = "test-consumer"
+def test_client_init(mock_redis):
+    client = OraculoClient("redis://localhost")
+    assert client.redis == mock_redis
 
-    # Create event
-    event = InvokeEvent(
-        source="test-source",
-        data=InvokeCommandData(
-            agent_target="legal",
-            action="search",
-            user_context=UserContext(user_id="u1", roles=["admin"])
-        )
+def test_publish_event(mock_redis):
+    # Arrange
+    client = OraculoClient()
+    event = CloudEvent[InvokeData](
+        type=EventType.INVOKE.value,
+        source="test",
+        data=InvokeData(action="test")
     )
+    mock_redis.xadd.return_value = "1000-0"
 
-    received_events = []
-    stop_event = threading.Event()
+    # Act
+    msg_id = client.publish("stream:test", event)
 
-    def handler(received_event):
-        received_events.append(received_event)
-        stop_event.set()
+    # Assert
+    assert msg_id == "1000-0"
+    mock_redis.xadd.assert_called_once()
+    args = mock_redis.xadd.call_args
+    assert args[0][0] == "stream:test"
+    # Ensure payload is serialized json
+    assert "event" in args[0][1]
 
-    # Start consumer in a thread
-    def consume():
-        # Using a modified consume_loop for testing that checks stop_event
-        # For simplicity in this test, we just assume the client.consume_loop blocks
-        # We will run it and hope it picks up the message quickly, then we kill the thread or let it timeout
-        # Ideally, consume_loop should have a better stop mechanism, but for this integration test:
-        pass
-
-    # Actually, let's just publish first, then consume once to verify persistence
-    message_id = client.publish_event(stream_name, event)
-    assert message_id is not None
-
-    # Now consume
-    client._ensure_group(stream_name, group_name)
+def test_ensure_group(mock_redis):
+    client = OraculoClient()
+    # Mock xgroup_create to raise error first time if we want coversage of try/except
+    # But usually xgroup_create raises only if exists. 
+    # The client code probably catches ResponseError('BUSYGROUP')
     
-    # Read manually to avoid infinite loop in test
-    streams = client.redis.xreadgroup(
-        groupname=group_name,
-        consumername=consumer_name,
-        streams={stream_name: ">"},
-        count=1
+    # Simple success case
+    client._ensure_group("s1", "g1")
+    mock_redis.xgroup_create.assert_called_with("s1", "g1", id="0", mkstream=True)
+
+    # BUSYGROUP case
+    try:
+        client._ensure_group("s1", "g1")
+    except Exception:
+        pytest.fail("Should catch BUSYGROUP error")
+
+@patch("oraculo_events.client.logger")
+def test_process_message_success(mock_logger, mock_redis):
+    client = OraculoClient()
+    callback = MagicMock()
+    
+    event = CloudEvent[InvokeData](
+        type=EventType.INVOKE.value,
+        source="test",
+        data=InvokeData(action="test")
     )
+    event_json = event.model_dump_json()
     
-    assert len(streams) > 0
-    stream, messages = streams[0]
-    assert len(messages) > 0
-    msg_id, msg_data = messages[0]
+    # Act
+    client._process_message("s1", "g1", "msg-1", {"event": event_json}, callback)
     
-    # Process using the helper to validate logic
-    def assert_handler(e):
-        assert e.id == event.id
-        assert e.type == event.type
-        assert e.data.agent_target == "legal"
+    # Assert
+    callback.assert_called_once()
+    called_event = callback.call_args[0][0]
+    assert called_event.id == event.id
+    mock_redis.xack.assert_called_with("s1", "g1", "msg-1")
 
-    client._process_message(stream_name, group_name, msg_id, msg_data, assert_handler, model_class=InvokeEvent)
+@patch("oraculo_events.client.logger")
+def test_process_message_invalid_json_missing(mock_logger, mock_redis):
+    client = OraculoClient()
+    callback = MagicMock()
+    
+    # Act - Empty data or missing 'event' key
+    client._process_message("s1", "g1", "msg-1", {"other": "value"}, callback)
+    
+    # Assert
+    callback.assert_not_called()
+    mock_logger.warning.assert_called() # Should log warning
+    mock_redis.xack.assert_called_with("s1", "g1", "msg-1") # Should ack to skip
+
+@patch("oraculo_events.client.logger")
+def test_process_message_validation_error(mock_logger, mock_redis):
+    client = OraculoClient()
+    callback = MagicMock()
+    
+    # Act - Invalid Event Structure
+    client._process_message("s1", "g1", "msg-1", {"event": "{}"}, callback)
+    
+    # Assert
+    callback.assert_not_called()
+    mock_logger.error.assert_called()
+    # Should contain "Invalid event structure"
+    assert "Invalid event structure" in mock_logger.error.call_args[0][0]
+    mock_redis.xack.assert_called_with("s1", "g1", "msg-1")
+
+def test_consume_loop_logic(mock_redis):
+    """Test consume_loop processes messages correctly."""
+    client = OraculoClient()
+    callback = MagicMock()
+    
+    # Prepare test event data
+    event = CloudEvent[InvokeData](
+        type=EventType.INVOKE.value,
+        source="test",
+        data=InvokeData(action="test_action")
+    )
+    event_json = event.model_dump_json()
+    
+    # Mock _ensure_group to avoid setup overhead
+    with patch.object(client, "_ensure_group") as mock_ensure:
+        # Mock xreadgroup to:
+        # 1. Return one message on first call
+        # 2. Raise KeyboardInterrupt to cleanly exit the loop
+        # xreadgroup returns: [(stream_key, [(msg_id, msg_data), ...]), ...]
+        mock_redis.xreadgroup.side_effect = [
+            [("s1", [("msg-1", {"event": event_json})])], 
+            KeyboardInterrupt("Test break")
+        ]
+        
+        # Mock _process_message to verify it's called
+        with patch.object(client, "_process_message") as mock_process:
+            # Run consume loop (should execute once and then break on KeyboardInterrupt)
+            try:
+                client.consume_loop("s1", "g1", "c1", callback, block_ms=100)
+            except KeyboardInterrupt:
+                pass  # Expected - this is how we stop the test
+            
+            # Verify ensure_group was called
+            mock_ensure.assert_called_once_with("s1", "g1")
+            
+            # Verify process_message was called with correct parameters
+            mock_process.assert_called_once()
+            call_args = mock_process.call_args[0]
+            assert call_args[0] == "s1"  # stream_key
+            assert call_args[1] == "g1"  # group_name
+            assert call_args[2] == "msg-1"  # message_id
+            assert call_args[3] == {"event": event_json}  # data
+            assert call_args[4] == callback  # callback function

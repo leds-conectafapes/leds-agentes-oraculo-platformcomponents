@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, Generic, Optional, TypeVar
@@ -37,7 +38,7 @@ class CloudEvent(BaseModel, Generic[T]):
     specversion: str = Field("1.0", description="CloudEvents specification version")
     type: str = Field(..., description="Type of event")
     source: str = Field(..., description="Identifies the context in which an event happened")
-    id: str = Field(..., description="Unique identifier for the event")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()), description="Unique identifier for the event")
     time: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), description="Timestamp of when the occurrence happened")
     datacontenttype: str = Field("application/json", description="Content type of data value")
     data: T = Field(..., description="The event payload")

@@ -1,19 +1,45 @@
-.PHONY: install start stop logs clean
+.PHONY: setup test coverage test-e2e clean
 
-install:
-	@echo "Nada para instalar por enquanto."
+# Variables
+PYTHON = python3
+VENV = .venv
+VENV_BIN = $(VENV)/bin
+PIP = $(VENV_BIN)/pip
+PYTEST = $(VENV_BIN)/pytest
+TEST_CMD = $(PYTEST)
+COV_CMD = $(PYTEST) --cov=oraculo_events tests/ --cov-report=term-missing --cov-fail-under=80
 
-start:
-	@echo "Subindo plataforma (Local)..."
-	docker compose -f local/docker-compose.yml up -d --remove-orphans
+setup:
+	@echo "Setting up environment..."
+	@if [ ! -d "$(VENV)" ]; then \
+		echo "Creating virtual environment..."; \
+		$(PYTHON) -m venv $(VENV); \
+	fi
+	@echo "Installing dependencies..."
+	$(PIP) install -r libs/python/requirements.txt
+	@echo "Installing oraculo_events package in editable mode..."
+	$(PIP) install -e libs/python
 
-stop:
-	@echo "Parando plataforma..."
-	docker compose -f local/docker-compose.yml down
+test:
+	@echo "Running tests..."
+	cd libs/python && ../../$(TEST_CMD)
 
-logs:
-	docker compose -f local/docker-compose.yml logs -f
+coverage:
+	@echo "Checking coverage..."
+	cd libs/python && ../../$(COV_CMD)
+
+test-e2e:
+	@echo "Running E2E tests..."
+	@if [ -d "libs/python/tests/e2e" ]; then \
+		cd libs/python && ../../$(PYTEST) tests/e2e/ -v; \
+	else \
+		echo "No E2E tests found. Create libs/python/tests/e2e/ directory to add E2E tests."; \
+	fi
+
 
 clean:
-	@echo "Limpando volumes e containers..."
-	docker compose -f local/docker-compose.yml down -v
+	@echo "Cleaning up..."
+	-find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+	-rm -f .coverage
+	-rm -rf htmlcov
+	-rm -rf $(VENV)

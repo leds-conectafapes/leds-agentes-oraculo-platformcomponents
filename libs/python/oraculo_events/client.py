@@ -29,6 +29,18 @@ class OraculoClient:
         logger.debug(f"Published event {event.id} to {stream_key}. EntryID: {entry_id}")
         return str(entry_id)
 
+
+
+    def _ensure_group(self, stream_key: str, group_name: str) -> None:
+        """
+        Ensures the consumer group exists for the stream.
+        """
+        try:
+            self.redis.xgroup_create(stream_key, group_name, id="0", mkstream=True)
+        except redis.exceptions.ResponseError as e:
+            if "BUSYGROUP" not in str(e):
+                raise
+
     def consume_loop(
         self,
         stream_key: str,
@@ -43,11 +55,7 @@ class OraculoClient:
         Blocking loop to consume events from a Redis Stream group.
         """
         # Create consumer group if not exists
-        try:
-            self.redis.xgroup_create(stream_key, group_name, id="0", mkstream=True)
-        except redis.exceptions.ResponseError as e:
-            if "BUSYGROUP" not in str(e):
-                raise
+        self._ensure_group(stream_key, group_name)
 
         logger.info(f"Starting consumer loop: {group_name}:{consumer_name} on {stream_key}")
 
@@ -67,39 +75,44 @@ class OraculoClient:
 
                 for _, messages in streams:
                     for message_id, data in messages:
-                        try:
-                            # Parse event
-                            event_json = data.get("event")
-                            if not event_json:
-                                logger.warning(f"Skipping empty message {message_id}")
-                                self.redis.xack(stream_key, group_name, message_id)
-                                continue
-
-                            # Restore generic type if possible (naive approach)
-                            # In a real scenario, we might peek at 'type' to decide the model
-                            # For now, we rely on Pydantic's adapter or just raw dict if generic
-                            
-                            # We construct the CloudEvent. 
-                            # If T is known, Pydantic might validate it if we pass strict parsing
-                            # But Generic instantiation at runtime is tricky. 
-                            # We default to parsing as CloudEvent[Dict] or similar.
-                            
-                            event = CloudEvent.model_validate_json(event_json)
-
-                            # Invoke callback
-                            callback(event)
-
-                            # Ack
-                            self.redis.xack(stream_key, group_name, message_id)
-                        
-                        except ValidationError as ve:
-                            logger.error(f"Invalid event structure in {message_id}: {ve}")
-                            # Dead Letter Queue logic could go here
-                            self.redis.xack(stream_key, group_name, message_id) # Ack anyway to avoid stuck loop? Or define retry?
-                        except Exception as e:
-                            logger.error(f"Error processing message {message_id}: {e}")
-                            # Keep it pending? Or Ack?
+                        self._process_message(stream_key, group_name, message_id, data, callback)
                             
             except Exception as e:
                 logger.error(f"Consumer loop error: {e}")
                 # Backoff?
+
+    def _process_message(
+        self, 
+        stream_key: str, 
+        group_name: str, 
+        message_id: str, 
+        data: Dict[str, Any], 
+        callback: Callable[[CloudEvent], None]
+    ):
+        """
+        Process a single message from the stream.
+        """
+        try:
+            # Parse event
+            event_json = data.get("event")
+            if not event_json:
+                logger.warning(f"Skipping empty message {message_id}")
+                self.redis.xack(stream_key, group_name, message_id)
+                return
+
+            # Construct CloudEvent
+            event = CloudEvent.model_validate_json(event_json)
+
+            # Invoke callback
+            callback(event)
+
+            # Ack
+            self.redis.xack(stream_key, group_name, message_id)
+        
+        except ValidationError as ve:
+            logger.error(f"Invalid event structure in {message_id}: {ve}")
+            # Ack to avoid stuck loop (Dead Letter Queue logic would go here)
+            self.redis.xack(stream_key, group_name, message_id)
+        except Exception as e:
+            logger.error(f"Error processing message {message_id}: {e}")
+            # Keep it pending? Or Ack? For now we log and maybe retry logic belongs here.
